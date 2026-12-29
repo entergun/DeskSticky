@@ -1,6 +1,7 @@
 @echo off
 setlocal
-rem One-click update: close running sticky, git pull, start the app.
+rem One-click update: close running sticky, sync to origin/main, start.
+rem Local code edits in this folder are overwritten; data lives in %APPDATA%.
 cd /d "%~dp0"
 echo [DeskSticky] closing running sticky if any...
 powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe'\" | Where-Object { $_.CommandLine -like '*DeskSticky*main.pyw*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
@@ -11,10 +12,13 @@ echo Clone the GitHub repo instead, or extract the new zip over this folder.
 pause
 exit /b 1
 :have_git
-echo [DeskSticky] pulling latest code...
-git pull
+echo [DeskSticky] syncing latest code...
+git fetch origin
+if errorlevel 1 goto :fetch_failed
+git reset --hard origin/main
 if not errorlevel 1 goto :pulled
-echo [ERROR] git pull failed. Check network / local changes.
+:fetch_failed
+echo [ERROR] update failed. Check network.
 pause
 exit /b 1
 :pulled
