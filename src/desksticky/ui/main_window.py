@@ -142,6 +142,7 @@ class MainWindow(QWidget):
         # 事项列表：点击最后一项下面的空白区域添加事项
         self.list_widget = QListWidget()
         self.list_widget.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list_widget.viewport().installEventFilter(self)
         layout.addWidget(self.list_widget, stretch=1)
         self.empty_label = QLabel("", objectName="muted")
