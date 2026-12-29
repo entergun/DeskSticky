@@ -9,7 +9,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QGraphicsDropShadowEffect,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
-    QSizeGrip,
+    QSlider,
     QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
@@ -54,6 +55,10 @@ class MainWindow(QWidget):
         self.store = store
         self.current_status = STATUS_ACTIVE
         self._drag_offset: QPoint | None = None
+        self._resize_edge: str | None = None
+        self._resize_start: tuple[QPoint, QRect] | None = None
+        self._hovering = False
+        self._ai_busy = False
         self._quitting = False
         self._worker: FunctionWorker | None = None
         self._save_timer = QTimer(self, singleShot=True, interval=500)
@@ -61,7 +66,8 @@ class MainWindow(QWidget):
 
         self.setWindowTitle("桌面便签")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setMinimumSize(280, 320)
+        self.setMinimumSize(300, 360)
+        self.setMouseTracking(True)
         self._build_ui()
         self._build_tray()
         self._restore_geometry()
@@ -71,7 +77,7 @@ class MainWindow(QWidget):
     # ---- 界面搭建 -------------------------------------------------
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(10, 10, 10, 10)
+        outer.setContentsMargins(12, 12, 12, 12)  # 四边留白也是拉伸感应区
         root = QWidget(objectName="root")
         shadow = QGraphicsDropShadowEffect(self)
         shadow.setBlurRadius(18)
@@ -84,7 +90,9 @@ class MainWindow(QWidget):
         layout.setContentsMargins(12, 8, 12, 8)
         layout.setSpacing(6)
 
-        # 标题栏（拖动区）
+        # 顶栏：标题栏（拖动区）
+        top_row = QHBoxLayout()
+        top_row.setSpacing(6)
         self.header = QWidget()
         header_layout = QHBoxLayout(self.header)
         header_layout.setContentsMargins(0, 0, 0, 0)
@@ -109,10 +117,13 @@ class MainWindow(QWidget):
         header_layout.addWidget(close_btn)
         self.header.installEventFilter(self)
         title.installEventFilter(self)
-        layout.addWidget(self.header)
+        top_row.addWidget(self.header, stretch=1)
+        layout.addLayout(top_row)
 
         # 页签
-        tab_row = QHBoxLayout()
+        self.tabs_widget = QWidget()
+        tab_row = QHBoxLayout(self.tabs_widget)
+        tab_row.setContentsMargins(0, 0, 0, 0)
         tab_row.setSpacing(2)
         self.tab_group = QButtonGroup(self)
         self.tab_buttons: dict[str, QPushButton] = {}
@@ -127,59 +138,111 @@ class MainWindow(QWidget):
         self.archive_all_btn.setToolTip("把所有已完成事项移入归档")
         self.archive_all_btn.clicked.connect(self._archive_all_done)
         tab_row.addWidget(self.archive_all_btn)
-        layout.addLayout(tab_row)
+        layout.addWidget(self.tabs_widget)
 
-        # 搜索
-        self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("搜索事项 / 标签…")
-        self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.textChanged.connect(lambda _t: self.refresh())
-        layout.addWidget(self.search_edit)
-
-        # 事项列表
+        # 事项列表：点击最后一项下面的空白区域添加事项
         self.list_widget = QListWidget()
         self.list_widget.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.list_widget.viewport().installEventFilter(self)
         layout.addWidget(self.list_widget, stretch=1)
         self.empty_label = QLabel("", objectName="muted")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_label.installEventFilter(self)
         layout.addWidget(self.empty_label)
 
-        # 新增事项
-        add_row = QHBoxLayout()
+        # 添加栏：默认隐藏，点空白处弹出；Esc 或 ✕ 收起
+        self.add_bar = QWidget()
+        add_row = QHBoxLayout(self.add_bar)
+        add_row.setContentsMargins(0, 0, 0, 0)
         add_row.setSpacing(6)
         self.add_edit = QLineEdit()
-        self.add_edit.setPlaceholderText("记一件事，回车添加…")
+        self.add_edit.setPlaceholderText("记一件事，回车添加，Esc 收起…")
         self.add_edit.returnPressed.connect(self._add_task)
+        self.add_edit.installEventFilter(self)
         add_row.addWidget(self.add_edit, stretch=1)
         self.priority_combo = QComboBox()
+        self.priority_combo.setMaximumWidth(76)
         for value in sorted(PRIORITY_LABELS):
             self.priority_combo.addItem(PRIORITY_LABELS[value], value)
         add_row.addWidget(self.priority_combo)
         self.category_combo = QComboBox()
+        self.category_combo.setMaximumWidth(96)
         self.category_combo.setToolTip("分类（决定字体颜色，可在设置里增删改）")
         self._refresh_category_combo()
         add_row.addWidget(self.category_combo)
         add_btn = QPushButton("添加", objectName="accent")
         add_btn.clicked.connect(self._add_task)
         add_row.addWidget(add_btn)
-        layout.addLayout(add_row)
+        hide_btn = self._icon_button("✕")
+        hide_btn.setToolTip("收起添加栏")
+        hide_btn.clicked.connect(self._hide_add_bar)
+        add_row.addWidget(hide_btn)
+        self.add_bar.hide()
+        layout.addWidget(self.add_bar)
 
-        # 底部：AI + 状态 + 缩放手柄
-        footer = QHBoxLayout()
-        footer.setSpacing(6)
-        self.ai_breakdown_btn = QPushButton("AI 拆解")
-        self.ai_breakdown_btn.setToolTip("把选中的事项拆成子事项（需在设置里配置 AI）")
-        self.ai_breakdown_btn.clicked.connect(self._ai_breakdown)
-        footer.addWidget(self.ai_breakdown_btn)
-        self.ai_advice_btn = QPushButton("AI 建议")
-        self.ai_advice_btn.setToolTip("根据待办事项给出今日安排建议")
-        self.ai_advice_btn.clicked.connect(self._ai_advice)
-        footer.addWidget(self.ai_advice_btn)
-        footer.addStretch()
-        self.footer_label = QLabel("", objectName="footer")
-        footer.addWidget(self.footer_label)
-        footer.addWidget(QSizeGrip(self))
-        layout.addLayout(footer)
+        # 最下面：背景透明度滑杆（滑杆本身不淡化，随时能拉）
+        slider_row = QHBoxLayout()
+        slider_row.setSpacing(6)
+        slider_label = QLabel("透明度", objectName="muted")
+        slider_row.addWidget(slider_label)
+        self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
+        self.opacity_slider.setRange(5, 100)
+        self.opacity_slider.setValue(int(self.config.opacity * 100))
+        self.opacity_slider.setToolTip(
+            "往左拉：背景和无关控件变透明，只剩事项文字；往右拉：恢复"
+        )
+        self.opacity_slider.valueChanged.connect(self._on_opacity_changed)
+        slider_row.addWidget(self.opacity_slider, stretch=1)
+        layout.addLayout(slider_row)
+
+        self._apply_opacity()
+
+    # ---- 透明度：只淡化背景与无关控件，事项文字始终不透明 ----
+    def _effective_opacity(self) -> float:
+        # 鼠标悬停或正在添加时控件恢复清晰，移开后按滑杆淡化
+        if self._hovering or self.add_bar.isVisible():
+            return max(self.config.opacity, 0.85)
+        return self.config.opacity
+
+    def _apply_opacity(self) -> None:
+        value = self._effective_opacity()
+        QApplication.instance().setStyleSheet(
+            theme_qss(self.config.theme, self.config.bg_color, bg_alpha=value)
+        )
+        for widget in (self.header, self.tabs_widget):
+            effect = QGraphicsOpacityEffect(widget)
+            effect.setOpacity(max(value, 0.10))
+            widget.setGraphicsEffect(effect)
+
+    def _on_opacity_changed(self, percent: int) -> None:
+        self.config.opacity = percent / 100
+        self._apply_opacity()
+        self.refresh()  # 事项的勾选框/按钮同步淡化，文字不变
+        self._save_timer.start()
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hovering = True
+        self._apply_opacity()
+        self.refresh()  # 事项的勾选框/按钮也恢复清晰
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hovering = False
+        self._apply_opacity()
+        self.refresh()
+        super().leaveEvent(event)
+
+    def _show_add_bar(self) -> None:
+        if self.current_status != STATUS_ACTIVE:
+            self.current_status = STATUS_ACTIVE
+            self.refresh()
+        self.add_bar.show()
+        self._apply_opacity()
+        self.add_edit.setFocus()
+
+    def _hide_add_bar(self) -> None:
+        self.add_bar.hide()
+        self._apply_opacity()
 
     def _icon_button(self, text: str, checkable: bool = False) -> QPushButton:
         btn = QPushButton(text, objectName="icon", checkable=checkable)
@@ -297,7 +360,7 @@ class MainWindow(QWidget):
             flags |= Qt.WindowType.WindowStaysOnTopHint
         was_visible = self.isVisible()
         self.setWindowFlags(flags)
-        self.setWindowOpacity(self.config.opacity)
+        self.setWindowOpacity(1.0)  # 透明度只作用于背景/控件，见 _apply_opacity
         if was_visible:
             self.show()
         if self.config.desktop_embed:
@@ -337,6 +400,22 @@ class MainWindow(QWidget):
         super().resizeEvent(event)
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        # 点击列表空白处 / 空状态提示 -> 弹出添加栏
+        if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            list_widget = getattr(self, "list_widget", None)
+            if list_widget is not None and obj is list_widget.viewport():
+                if self.list_widget.itemAt(event.pos()) is None:
+                    self._show_add_bar()
+                    return True
+            if obj is getattr(self, "empty_label", None):
+                self._show_add_bar()
+                return True
+        # 添加输入框 Esc 收起
+        if obj is getattr(self, "add_edit", None) and event.type() == QEvent.Type.KeyPress:
+            if event.key() == Qt.Key.Key_Escape:
+                self._hide_add_bar()
+                return True
+        # 标题栏拖动
         if obj in (self.header,) or obj.parent() is self.header:
             if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
                 if not self.config.locked:
@@ -354,6 +433,67 @@ class MainWindow(QWidget):
                 self._build_menu().exec(event.globalPos())
                 return True
         return super().eventFilter(obj, event)
+
+    # ---- 四边拉伸改大小（无边框窗口手动实现） ----
+    def _edge_at(self, pos: QPoint) -> str | None:
+        margin = 12
+        left, right = pos.x() <= margin, pos.x() >= self.width() - margin
+        top, bottom = pos.y() <= margin, pos.y() >= self.height() - margin
+        edge = ("top" if top else "bottom" if bottom else "") + (
+            "left" if left else "right" if right else ""
+        )
+        return edge or None
+
+    _EDGE_CURSORS = {
+        "left": Qt.CursorShape.SizeHorCursor,
+        "right": Qt.CursorShape.SizeHorCursor,
+        "top": Qt.CursorShape.SizeVerCursor,
+        "bottom": Qt.CursorShape.SizeVerCursor,
+        "topleft": Qt.CursorShape.SizeFDiagCursor,
+        "bottomright": Qt.CursorShape.SizeFDiagCursor,
+        "topright": Qt.CursorShape.SizeBDiagCursor,
+        "bottomleft": Qt.CursorShape.SizeBDiagCursor,
+    }
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and not self.config.locked:
+            edge = self._edge_at(event.pos())
+            if edge:
+                self._resize_edge = edge
+                self._resize_start = (event.globalPosition().toPoint(), self.geometry())
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._resize_edge and self._resize_start:
+            start_pos, start_geo = self._resize_start
+            delta = event.globalPosition().toPoint() - start_pos
+            geo = QRect(start_geo)
+            if "left" in self._resize_edge:
+                geo.setLeft(start_geo.left() + delta.x())
+            if "right" in self._resize_edge:
+                geo.setRight(start_geo.right() + delta.x())
+            if "top" in self._resize_edge:
+                geo.setTop(start_geo.top() + delta.y())
+            if "bottom" in self._resize_edge:
+                geo.setBottom(start_geo.bottom() + delta.y())
+            if geo.width() >= self.minimumWidth() and geo.height() >= self.minimumHeight():
+                self.setGeometry(geo)
+            event.accept()
+            return
+        edge = None if self.config.locked else self._edge_at(event.pos())
+        self.setCursor(self._EDGE_CURSORS.get(edge, Qt.CursorShape.ArrowCursor))
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._resize_edge:
+            self._resize_edge = None
+            self._resize_start = None
+            self._save_timer.start()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def _snap_to_edges(self) -> None:
         screen = QApplication.primaryScreen().availableGeometry()
@@ -429,15 +569,16 @@ class MainWindow(QWidget):
             on_export=self._export_tasks,
             on_import=self._import_tasks,
             on_open_data_dir=self._open_data_dir,
+            on_ai_breakdown=self._ai_breakdown,
+            on_ai_advice=self._ai_advice,
             parent=self,
         )
         if self._exec_dialog(dialog) != SettingsDialog.DialogCode.Accepted:
             return
         old_embed = self.config.desktop_embed
         self.config = dialog.config
-        QApplication.instance().setStyleSheet(
-            theme_qss(self.config.theme, self.config.bg_color)
-        )
+        self.opacity_slider.setValue(int(self.config.opacity * 100))
+        self._apply_opacity()
         self._refresh_category_combo()
         self.refresh()
         self.pin_button.setChecked(self.config.always_on_top)
@@ -483,11 +624,15 @@ class MainWindow(QWidget):
         self.archive_all_btn.setVisible(self.current_status == STATUS_DONE)
 
         self.list_widget.clear()
-        tasks = self.store.list(self.current_status, self.search_edit.text().strip())
+        tasks = self.store.list(self.current_status)
         for task in tasks:
             item = QListWidgetItem()
             item.setData(Qt.ItemDataRole.UserRole, task.id)
-            widget = TaskItem(task, color=self.config.category_color(task.category))
+            widget = TaskItem(
+                task,
+                color=self.config.category_color(task.category),
+                chrome_opacity=self._effective_opacity(),
+            )
             widget.toggled.connect(self._on_task_toggled)
             widget.edit_requested.connect(self._edit_task)
             widget.archive_requested.connect(self._archive_task)
@@ -498,13 +643,12 @@ class MainWindow(QWidget):
             self.list_widget.setItemWidget(item, widget)
 
         empty_texts = {
-            STATUS_ACTIVE: "没有待办事项，在下面记一件吧",
+            STATUS_ACTIVE: "没有待办事项，点击空白处添加",
             STATUS_DONE: "还没有已完成的事项",
             STATUS_ARCHIVED: "归档是空的",
         }
         self.empty_label.setText(empty_texts[self.current_status] if not tasks else "")
         self.empty_label.setVisible(not tasks)
-        self.footer_label.setText(f"待办 {counts.get(STATUS_ACTIVE, 0)} 件 · 已自动保存")
 
     def _add_task(self) -> None:
         title = self.add_edit.text().strip()
@@ -600,20 +744,22 @@ class MainWindow(QWidget):
         return active[0] if active else None
 
     def _run_ai(self, fn, on_success) -> None:
-        self.ai_breakdown_btn.setEnabled(False)
-        self.ai_advice_btn.setEnabled(False)
-        self.footer_label.setText("AI 处理中…")
+        if self._ai_busy:
+            self._info("AI", "AI 正在处理中，请稍等。")
+            return
+        self._ai_busy = True
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         self._worker = FunctionWorker(fn, self)
 
         def done(result):
-            self.ai_breakdown_btn.setEnabled(True)
-            self.ai_advice_btn.setEnabled(True)
+            self._ai_busy = False
+            QApplication.restoreOverrideCursor()
             self.refresh()
             on_success(result)
 
         def failed(message):
-            self.ai_breakdown_btn.setEnabled(True)
-            self.ai_advice_btn.setEnabled(True)
+            self._ai_busy = False
+            QApplication.restoreOverrideCursor()
             self.refresh()
             self._warn("AI", message)
 
@@ -696,7 +842,7 @@ def run() -> int:
         store.add("拖动标题栏移动，拖近屏幕边缘自动吸附；右键有更多选项", category="长期事项")
         config.welcomed = True
         config.save()
-    app.setStyleSheet(theme_qss(config.theme, config.bg_color))
+    app.setStyleSheet(theme_qss(config.theme, config.bg_color, bg_alpha=config.opacity))
     window = MainWindow(config, store)
     window.show()
     _start_dev_reload(app, window)

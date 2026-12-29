@@ -80,8 +80,8 @@ class AppConfig:
     autostart: bool = False
     window_x: int | None = None
     window_y: int | None = None
-    window_w: int = 340
-    window_h: int = 480
+    window_w: int = 400
+    window_h: int = 580
     update_url: str = ""  # 预留：填一个返回 {"version": "x.y.z", ...} 的 JSON 地址即可启用检查更新
     welcomed: bool = False  # 是否已放过首次使用的示例事项
     ai: AIConfig = field(default_factory=AIConfig)

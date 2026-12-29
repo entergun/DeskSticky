@@ -29,10 +29,19 @@ _THEMES = {
 }
 
 
-def theme_qss(theme: str, bg_color: str = "") -> str:
+def _rgba(hex_color: str, alpha: float) -> str:
+    hex_color = hex_color.lstrip("#")
+    r, g, b = (int(hex_color[i : i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r}, {g}, {b}, {max(0.0, min(1.0, alpha)):.2f})"
+
+
+def theme_qss(theme: str, bg_color: str = "", bg_alpha: float = 1.0) -> str:
     c = dict(_THEMES.get(theme, _THEMES["light"]))
     if bg_color:
         c["bg"] = bg_color  # 用户自定义便签背景色，覆盖主题默认
+    # 背景透明度只作用于便签底色和边框，事项文字不受影响
+    c["bg"] = _rgba(c["bg"], bg_alpha)
+    c["border"] = _rgba(c["border"], max(bg_alpha, 0.15))
     return f"""
     QWidget {{ color: {c['text']}; font-family: "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif; font-size: 13px; }}
     QWidget#root {{ background: {c['bg']}; border: 1px solid {c['border']}; border-radius: 12px; }}

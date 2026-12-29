@@ -5,7 +5,15 @@ from __future__ import annotations
 from datetime import date
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QGraphicsOpacityEffect,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ..models import STATUS_ARCHIVED, STATUS_DONE, Task
 
@@ -19,8 +27,16 @@ class TaskItem(QWidget):
     restore_requested = Signal(str)
     delete_requested = Signal(str)
 
-    def __init__(self, task: Task, color: str = "", parent: QWidget | None = None):
+    def __init__(
+        self,
+        task: Task,
+        color: str = "",
+        chrome_opacity: float = 1.0,
+        parent: QWidget | None = None,
+    ):
         super().__init__(parent)
+        # chrome_opacity 只淡化勾选框和按钮，事项标题/分类文字始终不透明
+        self._chrome_opacity = chrome_opacity
         self.task_id = task.id
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 4, 4, 4)
@@ -30,7 +46,7 @@ class TaskItem(QWidget):
         self.checkbox.setChecked(task.status in (STATUS_DONE, STATUS_ARCHIVED))
         self.checkbox.setEnabled(task.status != STATUS_ARCHIVED)
         self.checkbox.toggled.connect(lambda checked: self.toggled.emit(self.task_id, checked))
-        layout.addWidget(self.checkbox)
+        layout.addWidget(self._fade(self.checkbox))
 
         dot = QLabel("●")
         dot.setStyleSheet(f"color: {_PRIORITY_COLORS.get(task.priority, '#C9C2AE')}; font-size: 9px;")
@@ -77,12 +93,19 @@ class TaskItem(QWidget):
             layout.addWidget(self._button("归档", self.archive_requested))
         layout.addWidget(self._button("✕", self.delete_requested))
 
+    def _fade(self, widget: QWidget) -> QWidget:
+        if self._chrome_opacity < 1.0:
+            effect = QGraphicsOpacityEffect(widget)
+            effect.setOpacity(max(self._chrome_opacity, 0.08))
+            widget.setGraphicsEffect(effect)
+        return widget
+
     def _button(self, text: str, signal: Signal) -> QPushButton:
         btn = QPushButton(text)
         btn.setObjectName("icon")
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.clicked.connect(lambda: signal.emit(self.task_id))
-        return btn
+        return self._fade(btn)  # type: ignore[return-value]
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 (Qt 命名)
         self.edit_requested.emit(self.task_id)

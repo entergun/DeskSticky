@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSlider,
     QTextEdit,
     QVBoxLayout,
@@ -148,15 +149,25 @@ class SettingsDialog(QDialog):
         on_export,
         on_import,
         on_open_data_dir,
+        on_ai_breakdown=None,
+        on_ai_advice=None,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
         self.setWindowTitle("设置")
-        self.setMinimumWidth(400)
+        self.setMinimumWidth(420)
+        self.resize(460, 640)
         self.config = copy.deepcopy(config)
         self._worker: FunctionWorker | None = None
 
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
 
         # ---- 外观与窗口 ----
         appearance = QGroupBox("外观与窗口")
@@ -169,7 +180,7 @@ class SettingsDialog(QDialog):
 
         opacity_row = QHBoxLayout()
         self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
-        self.opacity_slider.setRange(40, 100)
+        self.opacity_slider.setRange(5, 100)
         self.opacity_slider.setValue(int(config.opacity * 100))
         self.opacity_label = QLabel(f"{int(config.opacity * 100)}%")
         self.opacity_slider.valueChanged.connect(
@@ -177,7 +188,7 @@ class SettingsDialog(QDialog):
         )
         opacity_row.addWidget(self.opacity_slider)
         opacity_row.addWidget(self.opacity_label)
-        form.addRow("不透明度", opacity_row)
+        form.addRow("背景不透明度", opacity_row)
 
         self._bg_color = config.bg_color
         bg_row = QHBoxLayout()
@@ -245,6 +256,18 @@ class SettingsDialog(QDialog):
         test_row.addWidget(self.test_button)
         test_row.addWidget(self.test_label, stretch=1)
         ai_form.addRow("", test_row)
+        ai_action_row = QHBoxLayout()
+        breakdown_btn = QPushButton("AI 拆解选中事项")
+        breakdown_btn.setToolTip("把主界面选中的事项（没选则第一个待办）拆成子事项")
+        if on_ai_breakdown:
+            breakdown_btn.clicked.connect(lambda: on_ai_breakdown())
+        ai_action_row.addWidget(breakdown_btn)
+        advice_btn = QPushButton("AI 今日建议")
+        advice_btn.setToolTip("根据当前待办给出今日安排建议")
+        if on_ai_advice:
+            advice_btn.clicked.connect(lambda: on_ai_advice())
+        ai_action_row.addWidget(advice_btn)
+        ai_form.addRow("", ai_action_row)
         layout.addWidget(ai_box)
 
         # ---- 数据与更新 ----
@@ -269,7 +292,7 @@ class SettingsDialog(QDialog):
 
         version_label = QLabel(f"桌面便签 v{__version__} · 数据保存在本机，不自动上传")
         version_label.setObjectName("muted")
-        layout.addWidget(version_label)
+        outer.addWidget(version_label)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
@@ -278,7 +301,7 @@ class SettingsDialog(QDialog):
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         buttons.accepted.connect(self._on_save)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        outer.addWidget(buttons)
 
     # ---- 背景色 / 分类编辑 ----
     def _refresh_bg_button(self) -> None:
