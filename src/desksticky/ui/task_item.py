@@ -1,4 +1,4 @@
-"""列表里的一行事项：勾选完成、优先级圆点、截止日期、归档/恢复/删除。"""
+"""列表里的一行事项：勾选完成、优先级圆点、截止日期、删除。"""
 
 from __future__ import annotations
 
@@ -25,8 +25,6 @@ _PRIORITY_COLORS = {0: "#C9C2AE", 1: "#E8A020", 2: "#E0483E"}
 class TaskItem(QWidget):
     toggled = Signal(str, bool)  # task_id, 是否完成
     edit_requested = Signal(str)
-    archive_requested = Signal(str)
-    restore_requested = Signal(str)
     delete_requested = Signal(str)
 
     def __init__(
@@ -46,7 +44,6 @@ class TaskItem(QWidget):
 
         self.checkbox = QCheckBox()
         self.checkbox.setChecked(task.status in (STATUS_DONE, STATUS_ARCHIVED))
-        self.checkbox.setEnabled(task.status != STATUS_ARCHIVED)
         self.checkbox.toggled.connect(lambda checked: self.toggled.emit(self.task_id, checked))
         layout.addWidget(self._fade(self.checkbox))
 
@@ -89,10 +86,6 @@ class TaskItem(QWidget):
             text_box.addWidget(meta)
         layout.addLayout(text_box, stretch=1)
 
-        if task.status == STATUS_ARCHIVED:
-            layout.addWidget(self._button("恢复", self.restore_requested))
-        else:
-            layout.addWidget(self._button("归档", self.archive_requested))
         layout.addWidget(self._button("✕", self.delete_requested))
 
     def _fade(self, widget: QWidget) -> QWidget:

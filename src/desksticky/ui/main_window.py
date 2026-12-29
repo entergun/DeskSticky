@@ -42,7 +42,7 @@ from .styles import theme_qss
 from .task_item import InlineAddItem, TaskItem
 from .worker import FunctionWorker
 
-_TABS = [(STATUS_ACTIVE, "待办"), (STATUS_DONE, "已完成"), (STATUS_ARCHIVED, "归档")]
+_TABS = [(STATUS_ACTIVE, "待办"), (STATUS_DONE, "已完成")]
 _SNAP_PX = 16
 
 
@@ -51,6 +51,10 @@ class MainWindow(QWidget):
         super().__init__()
         self.config = config
         self.store = store
+        # 归档功能已删除：旧归档事项并入已完成
+        for task in self.store.list(STATUS_ARCHIVED):
+            task.status = STATUS_DONE
+            self.store.update(task)
         self.current_status = STATUS_ACTIVE
         self._drag_offset: QPoint | None = None
         self._resize_edge: str | None = None
@@ -133,10 +137,6 @@ class MainWindow(QWidget):
             self.tab_buttons[status] = btn
             tab_row.addWidget(btn)
         tab_row.addStretch()
-        self.archive_all_btn = QPushButton("全部归档", objectName="icon")
-        self.archive_all_btn.setToolTip("把所有已完成事项移入归档")
-        self.archive_all_btn.clicked.connect(self._archive_all_done)
-        tab_row.addWidget(self.archive_all_btn)
         layout.addWidget(self.tabs_widget)
 
         # 事项列表：点击最后一项下面的空白区域添加事项
@@ -561,6 +561,7 @@ class MainWindow(QWidget):
 
     # ---- 数据操作 -------------------------------------------------
     def _switch_tab(self, status: str) -> None:
+        self._adding = False
         self.current_status = status
         self.refresh()
 
@@ -569,8 +570,13 @@ class MainWindow(QWidget):
         for status, label in _TABS:
             self.tab_buttons[status].setText(f"{label} {counts.get(status, 0)}")
             self.tab_buttons[status].setChecked(status == self.current_status)
-        self.archive_all_btn.setVisible(self.current_status == STATUS_DONE)
 
+        # 透明背景窗口不会自动擦除旧控件：先彻底销毁再重建，避免文字重叠残影
+        for row in range(self.list_widget.count()):
+            old_widget = self.list_widget.itemWidget(self.list_widget.item(row))
+            if old_widget is not None:
+                old_widget.setParent(None)
+                old_widget.deleteLater()
         self.list_widget.clear()
         tasks = self.store.list(self.current_status)
         for task in tasks:
@@ -583,8 +589,6 @@ class MainWindow(QWidget):
             )
             widget.toggled.connect(self._on_task_toggled)
             widget.edit_requested.connect(self._edit_task)
-            widget.archive_requested.connect(self._archive_task)
-            widget.restore_requested.connect(self._restore_task)
             widget.delete_requested.connect(self._delete_task)
             item.setSizeHint(widget.sizeHint())
             self.list_widget.addItem(item)
@@ -604,10 +608,11 @@ class MainWindow(QWidget):
         empty_texts = {
             STATUS_ACTIVE: "没有待办事项，点击空白处添加",
             STATUS_DONE: "还没有已完成的事项",
-            STATUS_ARCHIVED: "归档是空的",
         }
         self.empty_label.setText(empty_texts[self.current_status] if not tasks else "")
         self.empty_label.setVisible(not tasks and not self._adding)
+        self.list_widget.viewport().update()
+        self.update()
 
     def _on_task_toggled(self, task_id: str, checked: bool) -> None:
         task = self.store.get(task_id)
@@ -629,31 +634,12 @@ class MainWindow(QWidget):
             self.store.update(dialog.apply_to(task))
             self.refresh()
 
-    def _archive_task(self, task_id: str) -> None:
-        task = self.store.get(task_id)
-        if task:
-            task.archive()
-            self.store.update(task)
-            self.refresh()
-
-    def _restore_task(self, task_id: str) -> None:
-        task = self.store.get(task_id)
-        if task:
-            task.restore()
-            self.store.update(task)
-            self.refresh()
-
     def _delete_task(self, task_id: str) -> None:
         task = self.store.get(task_id)
         if not task:
             return
         if self._question("删除事项", f"确定删除「{task.title}」吗？此操作不可恢复。"):
             self.store.delete(task_id)
-            self.refresh()
-
-    def _archive_all_done(self) -> None:
-        count = self.store.archive_all_done()
-        if count:
             self.refresh()
 
     def _export_tasks(self) -> None:
@@ -784,7 +770,7 @@ def run() -> int:
     store = TaskStore(data_dir() / "tasks.json")
     if not config.welcomed:
         store.add("欢迎使用桌面便签：勾选左侧方框完成事项", priority=1, category="短期事项")
-        store.add("双击事项可编辑分类和颜色；点「归档」收进归档页签", category="查资料")
+        store.add("双击事项可编辑分类和颜色；勾选后进入已完成", category="查资料")
         store.add("拖动标题栏移动，拖近屏幕边缘自动吸附；右键有更多选项", category="长期事项")
         config.welcomed = True
         config.save()
