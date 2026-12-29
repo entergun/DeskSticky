@@ -7,9 +7,11 @@ from datetime import date
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -110,3 +112,80 @@ class TaskItem(QWidget):
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 (Qt 命名)
         self.edit_requested.emit(self.task_id)
         super().mouseDoubleClickEvent(event)
+
+
+class InlineAddItem(QWidget):
+    """点击最后一项下方后，在下一个事项位置原地出现的一行空事项。
+
+    名字空着等用户填，分类空着（未分类）等用户选；
+    回车或 ✓ 确认，Esc 或 ✕ 取消。
+    """
+
+    committed = Signal(str, str)  # title, category
+    cancelled = Signal()
+
+    def __init__(self, categories: list[str], parent: QWidget | None = None):
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 4, 4, 4)
+        layout.setSpacing(6)
+
+        checkbox = QCheckBox()
+        checkbox.setEnabled(False)
+        layout.addWidget(checkbox)
+
+        dot = QLabel("●")
+        dot.setStyleSheet("color: #C9C2AE; font-size: 9px;")
+        layout.addWidget(dot)
+
+        text_box = QVBoxLayout()
+        text_box.setSpacing(2)
+        self.title_edit = QLineEdit()
+        self.title_edit.setPlaceholderText("输入事项名称，回车确认…")
+        self.title_edit.returnPressed.connect(self._commit)
+        text_box.addWidget(self.title_edit)
+
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(6)
+        self.category_combo = QComboBox()
+        self.category_combo.setMaximumWidth(120)
+        self.category_combo.setToolTip("选择分类（决定字体颜色）")
+        self.category_combo.addItem("未分类", "")
+        for name in categories:
+            self.category_combo.addItem(name, name)
+        meta_row.addWidget(self.category_combo)
+        hint = QLabel("Esc 取消", objectName="muted")
+        meta_row.addWidget(hint)
+        meta_row.addStretch()
+        text_box.addLayout(meta_row)
+        layout.addLayout(text_box, stretch=1)
+
+        confirm_btn = QPushButton("✓")
+        confirm_btn.setObjectName("icon")
+        confirm_btn.setToolTip("确认添加")
+        confirm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        confirm_btn.clicked.connect(self._commit)
+        layout.addWidget(confirm_btn)
+        cancel_btn = QPushButton("✕")
+        cancel_btn.setObjectName("icon")
+        cancel_btn.setToolTip("取消")
+        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel_btn.clicked.connect(self.cancelled.emit)
+        layout.addWidget(cancel_btn)
+
+    def _commit(self) -> None:
+        title = self.title_edit.text().strip()
+        if not title:
+            self.title_edit.setFocus()
+            return
+        self.committed.emit(title, self.category_combo.currentData() or "")
+
+    def focus_title(self) -> None:
+        self.title_edit.setFocus()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 (Qt 命名)
+        if event.key() == Qt.Key.Key_Escape:
+            self.cancelled.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)

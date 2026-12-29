@@ -14,13 +14,11 @@ from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPainter, QP
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
-    QComboBox,
     QFileDialog,
     QGraphicsDropShadowEffect,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMenu,
@@ -35,13 +33,13 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..ai import AIService
 from ..config import AppConfig, data_dir
-from ..models import PRIORITY_LABELS, STATUS_ACTIVE, STATUS_ARCHIVED, STATUS_DONE
+from ..models import STATUS_ACTIVE, STATUS_ARCHIVED, STATUS_DONE
 from ..platform_win import embed_into_desktop, set_autostart, unembed_from_desktop
 from ..storage import TaskStore
 from ..updater import check_update
 from .dialogs import AIResultDialog, SettingsDialog, TaskEditDialog, keep_on_top
 from .styles import theme_qss
-from .task_item import TaskItem
+from .task_item import InlineAddItem, TaskItem
 from .worker import FunctionWorker
 
 _TABS = [(STATUS_ACTIVE, "待办"), (STATUS_DONE, "已完成"), (STATUS_ARCHIVED, "归档")]
@@ -57,7 +55,8 @@ class MainWindow(QWidget):
         self._drag_offset: QPoint | None = None
         self._resize_edge: str | None = None
         self._resize_start: tuple[QPoint, QRect] | None = None
-        self._hovering = False
+        self._adding = False  # 是否正在原地添加新事项
+        self._inline_add = None
         self._ai_busy = False
         self._quitting = False
         self._worker: FunctionWorker | None = None
@@ -150,36 +149,6 @@ class MainWindow(QWidget):
         self.empty_label.installEventFilter(self)
         layout.addWidget(self.empty_label)
 
-        # 添加栏：默认隐藏，点空白处弹出；Esc 或 ✕ 收起
-        self.add_bar = QWidget()
-        add_row = QHBoxLayout(self.add_bar)
-        add_row.setContentsMargins(0, 0, 0, 0)
-        add_row.setSpacing(6)
-        self.add_edit = QLineEdit()
-        self.add_edit.setPlaceholderText("记一件事，回车添加，Esc 收起…")
-        self.add_edit.returnPressed.connect(self._add_task)
-        self.add_edit.installEventFilter(self)
-        add_row.addWidget(self.add_edit, stretch=1)
-        self.priority_combo = QComboBox()
-        self.priority_combo.setMaximumWidth(76)
-        for value in sorted(PRIORITY_LABELS):
-            self.priority_combo.addItem(PRIORITY_LABELS[value], value)
-        add_row.addWidget(self.priority_combo)
-        self.category_combo = QComboBox()
-        self.category_combo.setMaximumWidth(96)
-        self.category_combo.setToolTip("分类（决定字体颜色，可在设置里增删改）")
-        self._refresh_category_combo()
-        add_row.addWidget(self.category_combo)
-        add_btn = QPushButton("添加", objectName="accent")
-        add_btn.clicked.connect(self._add_task)
-        add_row.addWidget(add_btn)
-        hide_btn = self._icon_button("✕")
-        hide_btn.setToolTip("收起添加栏")
-        hide_btn.clicked.connect(self._hide_add_bar)
-        add_row.addWidget(hide_btn)
-        self.add_bar.hide()
-        layout.addWidget(self.add_bar)
-
         # 最下面：背景透明度滑杆（滑杆本身不淡化，随时能拉）
         slider_row = QHBoxLayout()
         slider_row.setSpacing(6)
@@ -199,9 +168,7 @@ class MainWindow(QWidget):
 
     # ---- 透明度：只淡化背景与无关控件，事项文字始终不透明 ----
     def _effective_opacity(self) -> float:
-        # 鼠标悬停或正在添加时控件恢复清晰，移开后按滑杆淡化
-        if self._hovering or self.add_bar.isVisible():
-            return max(self.config.opacity, 0.85)
+        # 透明度只由底部滑杆决定，鼠标悬停不改变
         return self.config.opacity
 
     def _apply_opacity(self) -> None:
@@ -220,29 +187,25 @@ class MainWindow(QWidget):
         self.refresh()  # 事项的勾选框/按钮同步淡化，文字不变
         self._save_timer.start()
 
-    def enterEvent(self, event) -> None:  # noqa: N802
-        self._hovering = True
-        self._apply_opacity()
-        self.refresh()  # 事项的勾选框/按钮也恢复清晰
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:  # noqa: N802
-        self._hovering = False
-        self._apply_opacity()
-        self.refresh()
-        super().leaveEvent(event)
-
-    def _show_add_bar(self) -> None:
+    def _start_inline_add(self) -> None:
+        # 在最后一个待办的下面（下一个事项位置）原地留一行空事项
         if self.current_status != STATUS_ACTIVE:
             self.current_status = STATUS_ACTIVE
-            self.refresh()
-        self.add_bar.show()
-        self._apply_opacity()
-        self.add_edit.setFocus()
+        self._adding = True
+        self.refresh()
+        if self._inline_add is not None:
+            self._inline_add.focus_title()
+            self.list_widget.scrollToBottom()
 
-    def _hide_add_bar(self) -> None:
-        self.add_bar.hide()
-        self._apply_opacity()
+    def _commit_inline_add(self, title: str, category: str) -> None:
+        self.store.add(title, category=category)
+        self._adding = False
+        self.current_status = STATUS_ACTIVE
+        self.refresh()
+
+    def _cancel_inline_add(self) -> None:
+        self._adding = False
+        self.refresh()
 
     def _icon_button(self, text: str, checkable: bool = False) -> QPushButton:
         btn = QPushButton(text, objectName="icon", checkable=checkable)
@@ -405,15 +368,10 @@ class MainWindow(QWidget):
             list_widget = getattr(self, "list_widget", None)
             if list_widget is not None and obj is list_widget.viewport():
                 if self.list_widget.itemAt(event.pos()) is None:
-                    self._show_add_bar()
+                    self._start_inline_add()
                     return True
             if obj is getattr(self, "empty_label", None):
-                self._show_add_bar()
-                return True
-        # 添加输入框 Esc 收起
-        if obj is getattr(self, "add_edit", None) and event.type() == QEvent.Type.KeyPress:
-            if event.key() == Qt.Key.Key_Escape:
-                self._hide_add_bar()
+                self._start_inline_add()
                 return True
         # 标题栏拖动
         if obj in (self.header,) or obj.parent() is self.header:
@@ -579,7 +537,6 @@ class MainWindow(QWidget):
         self.config = dialog.config
         self.opacity_slider.setValue(int(self.config.opacity * 100))
         self._apply_opacity()
-        self._refresh_category_combo()
         self.refresh()
         self.pin_button.setChecked(self.config.always_on_top)
         if old_embed and not self.config.desktop_embed:
@@ -601,15 +558,6 @@ class MainWindow(QWidget):
         pythonw = Path(sys.executable).with_name("pythonw.exe")
         runner = pythonw if pythonw.exists() else Path(sys.executable)
         return f'"{runner}" "{script}"'
-
-    def _refresh_category_combo(self) -> None:
-        current = self.category_combo.currentData() if hasattr(self, "category_combo") else ""
-        self.category_combo.clear()
-        self.category_combo.addItem("未分类", "")
-        for category in self.config.categories:
-            self.category_combo.addItem(category.name, category.name)
-        index = self.category_combo.findData(current or "")
-        self.category_combo.setCurrentIndex(max(index, 0))
 
     # ---- 数据操作 -------------------------------------------------
     def _switch_tab(self, status: str) -> None:
@@ -642,26 +590,24 @@ class MainWindow(QWidget):
             self.list_widget.addItem(item)
             self.list_widget.setItemWidget(item, widget)
 
+        self._inline_add = None
+        if self._adding and self.current_status == STATUS_ACTIVE:
+            item = QListWidgetItem()
+            widget = InlineAddItem([c.name for c in self.config.categories])
+            widget.committed.connect(self._commit_inline_add)
+            widget.cancelled.connect(self._cancel_inline_add)
+            item.setSizeHint(widget.sizeHint())
+            self.list_widget.addItem(item)
+            self.list_widget.setItemWidget(item, widget)
+            self._inline_add = widget
+
         empty_texts = {
             STATUS_ACTIVE: "没有待办事项，点击空白处添加",
             STATUS_DONE: "还没有已完成的事项",
             STATUS_ARCHIVED: "归档是空的",
         }
         self.empty_label.setText(empty_texts[self.current_status] if not tasks else "")
-        self.empty_label.setVisible(not tasks)
-
-    def _add_task(self) -> None:
-        title = self.add_edit.text().strip()
-        if not title:
-            return
-        self.store.add(
-            title,
-            priority=int(self.priority_combo.currentData()),
-            category=self.category_combo.currentData() or "",
-        )
-        self.add_edit.clear()
-        self.current_status = STATUS_ACTIVE
-        self.refresh()
+        self.empty_label.setVisible(not tasks and not self._adding)
 
     def _on_task_toggled(self, task_id: str, checked: bool) -> None:
         task = self.store.get(task_id)
