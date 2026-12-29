@@ -190,6 +190,19 @@ class SettingsDialog(QDialog):
         opacity_row.addWidget(self.opacity_label)
         form.addRow("背景不透明度", opacity_row)
 
+        font_row = QHBoxLayout()
+        self.font_slider = QSlider(Qt.Orientation.Horizontal)
+        self.font_slider.setRange(11, 22)
+        self.font_slider.setValue(config.font_size)
+        self.font_slider.setToolTip("待办事项标题字号，类别字号自动小 2px")
+        self.font_label = QLabel(f"{config.font_size}px")
+        self.font_slider.valueChanged.connect(
+            lambda v: self.font_label.setText(f"{v}px")
+        )
+        font_row.addWidget(self.font_slider)
+        font_row.addWidget(self.font_label)
+        form.addRow("事项字号", font_row)
+
         self._bg_color = config.bg_color
         bg_row = QHBoxLayout()
         self.bg_button = QPushButton()
@@ -392,6 +405,7 @@ class SettingsDialog(QDialog):
             if entry["name"].text().strip()
         ]
         cfg.opacity = self.opacity_slider.value() / 100
+        cfg.font_size = self.font_slider.value()
         cfg.always_on_top = self.top_check.isChecked()
         cfg.desktop_embed = self.embed_check.isChecked()
         cfg.locked = self.lock_check.isChecked()

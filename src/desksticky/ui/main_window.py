@@ -586,6 +586,7 @@ class MainWindow(QWidget):
                 task,
                 color=self.config.category_color(task.category),
                 chrome_opacity=self._effective_opacity(),
+                font_size=self.config.font_size,
             )
             widget.toggled.connect(self._on_task_toggled)
             widget.edit_requested.connect(self._edit_task)
@@ -597,7 +598,10 @@ class MainWindow(QWidget):
         self._inline_add = None
         if self._adding and self.current_status == STATUS_ACTIVE:
             item = QListWidgetItem()
-            widget = InlineAddItem([c.name for c in self.config.categories])
+            widget = InlineAddItem(
+                [c.name for c in self.config.categories],
+                font_size=self.config.font_size,
+            )
             widget.committed.connect(self._commit_inline_add)
             widget.cancelled.connect(self._cancel_inline_add)
             item.setSizeHint(widget.sizeHint())

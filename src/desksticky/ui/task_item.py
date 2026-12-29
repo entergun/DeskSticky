@@ -32,6 +32,7 @@ class TaskItem(QWidget):
         task: Task,
         color: str = "",
         chrome_opacity: float = 1.0,
+        font_size: int = 13,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -55,8 +56,8 @@ class TaskItem(QWidget):
         text_box.setSpacing(1)
         title = QLabel(task.title)
         title.setWordWrap(True)
-        # 分类决定字体颜色；完成/归档加删除线但保留分类色
-        style_parts = []
+        # 分类决定字体颜色；完成加删除线但保留分类色
+        style_parts = [f"font-size: {font_size}px;"]
         if color:
             style_parts.append(f"color: {color}; font-weight: bold;")
         if task.status in (STATUS_DONE, STATUS_ARCHIVED):
@@ -83,6 +84,7 @@ class TaskItem(QWidget):
         if meta_parts:
             meta = QLabel(" · ".join(meta_parts))
             meta.setObjectName("muted")
+            meta.setStyleSheet(f"font-size: {max(font_size - 2, 9)}px;")
             text_box.addWidget(meta)
         layout.addLayout(text_box, stretch=1)
 
@@ -117,7 +119,7 @@ class InlineAddItem(QWidget):
     committed = Signal(str, str)  # title, category
     cancelled = Signal()
 
-    def __init__(self, categories: list[str], parent: QWidget | None = None):
+    def __init__(self, categories: list[str], font_size: int = 13, parent: QWidget | None = None):
         super().__init__(parent)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 4, 4, 4)
@@ -134,6 +136,7 @@ class InlineAddItem(QWidget):
         text_box = QVBoxLayout()
         text_box.setSpacing(2)
         self.title_edit = QLineEdit()
+        self.title_edit.setStyleSheet(f"font-size: {font_size}px;")
         self.title_edit.setPlaceholderText("输入事项名称，回车确认…")
         self.title_edit.returnPressed.connect(self._commit)
         text_box.addWidget(self.title_edit)
@@ -141,6 +144,7 @@ class InlineAddItem(QWidget):
         meta_row = QHBoxLayout()
         meta_row.setSpacing(6)
         self.category_combo = QComboBox()
+        self.category_combo.setStyleSheet(f"font-size: {max(font_size - 2, 9)}px;")
         self.category_combo.setMaximumWidth(120)
         self.category_combo.setToolTip("选择分类（决定字体颜色）")
         self.category_combo.addItem("未分类", "")

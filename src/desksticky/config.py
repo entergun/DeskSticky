@@ -71,6 +71,7 @@ class AppConfig:
     theme: str = "light"  # light / dark
     bg_color: str = ""  # 自定义背景色 "#RRGGBB"，空 = 用主题默认
     opacity: float = 0.97
+    font_size: int = 13  # 待办事项标题字号（px），类别字号自动小 2px
     categories: list[Category] = field(
         default_factory=lambda: [Category(c.name, c.color) for c in DEFAULT_CATEGORIES]
     )
